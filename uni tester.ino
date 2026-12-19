@@ -6,13 +6,16 @@
  *   1. Bally / Stern (MPU-17, MPU-35, MPU-100, MPU-200) - 6800 / 6802 / 6808
  *   2. Williams (System 3, 4, 6, 7, 9, 11, 11A, 11B, 11C) - 6800 / 6802 / 6808
  *   3. Gottlieb (System 80, 80A, 80B) - 6502 + 6532 RIOT
- *   4. Zaccaria (Gen 1 & Gen 2) - Signetics 2650 + 74LS259 Latches
+ *   4. Zaccaria (Gen 1 & Gen 2) - Signetics 2650 + 74LS259 Latches (Inverted RESET)
  * ======================================================================================
  */
 
 #include <LiquidCrystal.h>
 #include <SPI.h>
 #include <SD.h>
+#include <avr/pgmspace.h>
+#include <stdlib.h>
+#include <string.h>
 
 // --- LCD KEYPAD SHIELD PINS ---
 LiquidCrystal lcd(8, 9, 4, 5, 6, 7);
@@ -23,7 +26,7 @@ LiquidCrystal lcd(8, 9, 4, 5, 6, 7);
 // --- CONTROL & CLOCK PINS ---
 #define PIN_RW        38  // PD7: HIGH = Read, LOW = Write
 #define PIN_VMA       39  // PG2: Valid Memory Address / SYNC / OPREQ
-#define PIN_RESET     40  // PG1: Active Low /RESET
+#define PIN_RESET     40  // PG1: Active LOW (default) / Active HIGH (Zaccaria)
 #define PIN_HALT      41  // PG0: /HALT or /PAUSE
 #define PIN_IRQ       2   // PE4: /IRQ input
 #define PIN_NMI       3   // PE5: /NMI input
@@ -45,7 +48,7 @@ enum Platform {
   PLAT_COUNT
 };
 
-const char* platformNames[PLAT_COUNT] = {
+const char* const platformNames[PLAT_COUNT] = {
   "Bally MPU-17/35",
   "Stern MPU-200",
   "Williams Sys3-7",
@@ -72,7 +75,7 @@ enum MenuOption {
   MENU_COUNT
 };
 
-const char* menuNames[MENU_COUNT] = {
+const char* const menuNames[MENU_COUNT] = {
   "1.Select MPU Type",
   "2.Bus Short Check",
   "3.Clock Freq Test",
@@ -94,30 +97,45 @@ void isrClockCount() {
 }
 
 // ======================================================================================
-// FACTORY EPROM CRC32 DATABASE (PROGMEM - FIXED FOR PROPER FLASH STORAGE)
+// PLATFORM HELPERS (ZACCARIA INVERTED RESET)
+// ======================================================================================
+inline bool isZaccariaPlatform(Platform plat = currentPlatform) {
+  return (plat == PLAT_ZACCARIA_GEN1 || plat == PLAT_ZACCARIA_GEN2);
+}
+
+inline void setTargetReset(bool asserted) {
+  // Zaccaria uses inverted (active-HIGH) RESET; all others use active-LOW RESET.
+  uint8_t level = isZaccariaPlatform() ? (asserted ? HIGH : LOW)
+                                       : (asserted ? LOW  : HIGH);
+  pinMode(PIN_RESET, OUTPUT);
+  digitalWrite(PIN_RESET, level);
+}
+
+// ======================================================================================
+// FACTORY EPROM CRC32 DATABASE (PROGMEM)
 // ======================================================================================
 struct RomEntry {
   uint32_t crc32;
   uint16_t startAddr;
   uint16_t length;
-  char gameName[17];
+  const char* gameName;
 };
 
 const RomEntry romDatabase[] PROGMEM = {
-  { 0x8F4A21C9, 0x5000, 0x0800, "Bally Eight Ball" },
-  { 0x3D91E04B, 0x5000, 0x0800, "Bally Kiss U6" },
-  { 0xA4C29F10, 0x5000, 0x1000, "Bally Xenon U6" },
-  { 0x71E8B322, 0x5000, 0x1000, "Bally Fathom U6" },
-  { 0x9C04D581, 0x5000, 0x1000, "Stern Nine Ball" },
-  { 0x5B2E77A4, 0x5000, 0x1000, "Stern Flight2000" },
-  { 0x2F88C109, 0x6000, 0x1000, "WMS Gorgar Green" },
-  { 0xE145A93C, 0x6000, 0x1000, "WMS Firepower" },
-  { 0x4A90D217, 0xE000, 0x2000, "WMS High Speed" },
-  { 0xB672F08E, 0xE000, 0x2000, "WMS Pin*Bot U27" },
-  { 0x1D59C4B3, 0x2000, 0x1000, "GTB Black Hole" },
-  { 0x6E30A7F1, 0x2000, 0x1000, "GTB HauntedHse" },
-  { 0xC814B592, 0x0000, 0x1000, "Zac Locomotion" },
-  { 0x93A7E205, 0x0000, 0x2000, "Zac TimeMachine" }
+  { 0x8F4A21C9UL, 0x5000, 0x0800, "Bally Eight Ball" },
+  { 0x3D91E04BUL, 0x5000, 0x0800, "Bally Kiss U6" },
+  { 0xA4C29F10UL, 0x5000, 0x1000, "Bally Xenon U6" },
+  { 0x71E8B322UL, 0x5000, 0x1000, "Bally Fathom U6" },
+  { 0x9C04D581UL, 0x5000, 0x1000, "Stern Nine Ball" },
+  { 0x5B2E77A4UL, 0x5000, 0x1000, "Stern Flight2000" },
+  { 0x2F88C109UL, 0x6000, 0x1000, "WMS Gorgar Green" },
+  { 0xE145A93CUL, 0x6000, 0x1000, "WMS Firepower" },
+  { 0x4A90D217UL, 0xE000, 0x2000, "WMS High Speed" },
+  { 0xB672F08EUL, 0xE000, 0x2000, "WMS Pin*Bot U27" },
+  { 0x1D59C4B3UL, 0x2000, 0x1000, "GTB Black Hole" },
+  { 0x6E30A7F1UL, 0x2000, 0x1000, "GTB HauntedHse" },
+  { 0xC814B592UL, 0x0000, 0x1000, "Zac Locomotion" },
+  { 0x93A7E205UL, 0x0000, 0x2000, "Zac TimeMachine" }
 };
 const int ROM_DB_SIZE = sizeof(romDatabase) / sizeof(RomEntry);
 
@@ -125,21 +143,7 @@ const int ROM_DB_SIZE = sizeof(romDatabase) / sizeof(RomEntry);
 // LOW-LEVEL HARDWARE BUS DRIVER (PORT A, C, L)
 // ======================================================================================
 
-void stopAuxClock() {
-  TCCR1A = 0;
-  TCCR1B = 0;
-  pinMode(PIN_CLK_GEN, INPUT);
-}
-
-void startAuxClock1MHz() {
-  pinMode(PIN_CLK_GEN, OUTPUT);
-  TCCR1A = _BV(COM1A0);               // Toggle OC1A on Compare Match
-  TCCR1B = _BV(WGM12) | _BV(CS10);    // CTC mode, no prescaler
-  OCR1A  = 7;                         // 16MHz / (2 * 1 * (7 + 1)) = 1.000 MHz
-}
-
 void busInitSafe() {
-  stopAuxClock();
   DDRA = 0x00; PORTA = 0x00;
   DDRC = 0x00; PORTC = 0x00;
   DDRL = 0x00; PORTL = 0x00;
@@ -166,11 +170,25 @@ void busTakeControl() {
   pinMode(PIN_HALT, OUTPUT);
   digitalWrite(PIN_HALT, HIGH);
 
-  pinMode(PIN_RESET, OUTPUT);
-  digitalWrite(PIN_RESET, LOW);
+  // Assert RESET (active HIGH for Zaccaria, active LOW for others), then release
+  setTargetReset(true);
   delay(20);
-  digitalWrite(PIN_RESET, HIGH);
+  setTargetReset(false);
   delay(10);
+}
+
+void startAuxClock1MHz() {
+  pinMode(PIN_CLK_GEN, OUTPUT);
+  TCCR1A = _BV(COM1A0);
+  TCCR1B = _BV(WGM12) | _BV(CS10);
+  OCR1A  = 7; // ~1.000 MHz toggle -> 1 MHz TTL clock on D11
+}
+
+void stopAuxClock() {
+  TCCR1A = 0;
+  TCCR1B = 0;
+  OCR1A  = 0;
+  pinMode(PIN_CLK_GEN, INPUT);
 }
 
 inline void setAddress(uint16_t addr) {
@@ -207,14 +225,14 @@ void busWrite(uint16_t addr, uint8_t data) {
 // ZACCARIA 2650 DEDICATED I/O PORT FUNCTIONS (ADR13=M/IO, ADR14=E/NE)
 // ======================================================================================
 void zaccariaWriteIO(bool extendedPort, uint8_t portAddr, uint8_t data) {
-  uint16_t mappedAddr = (portAddr & 0xFF);
-  if (extendedPort) mappedAddr |= (1 << 14); // ADR14 = 1 (Extended Data I/O)
-  busWrite(mappedAddr, data);                // ADR13 = 0 (M/IO = I/O)
+  uint16_t mappedAddr = (uint16_t)(portAddr & 0xFF);
+  if (extendedPort) mappedAddr |= (1U << 14); // ADR14 = 1 (Extended Data I/O)
+  busWrite(mappedAddr, data);                 // ADR13 = 0 (M/IO = I/O)
 }
 
 uint8_t zaccariaReadIO(bool extendedPort, uint8_t portAddr) {
-  uint16_t mappedAddr = (portAddr & 0xFF);
-  if (extendedPort) mappedAddr |= (1 << 14);
+  uint16_t mappedAddr = (uint16_t)(portAddr & 0xFF);
+  if (extendedPort) mappedAddr |= (1U << 14);
   return busRead(mappedAddr);
 }
 
@@ -299,7 +317,8 @@ Button readButton() {
 Button waitButtonPress() {
   Button b;
   while ((b = readButton()) == BTN_NONE) { delay(20); }
-  delay(220); // Debounce delay
+  delay(200);
+  while (readButton() != BTN_NONE) { delay(20); }
   return b;
 }
 
@@ -308,6 +327,20 @@ void lcdPrintLine(int row, const char* text) {
   char buf[17];
   snprintf(buf, sizeof(buf), "%-16s", text);
   lcd.print(buf);
+}
+
+void getEpromRange(uint16_t &startAddr, uint16_t &length) {
+  startAddr = 0x5000;
+  length = 0x1000;
+  if (currentPlatform == PLAT_WMS_SYS3_7) {
+    startAddr = 0x6000; length = 0x1000;
+  } else if (currentPlatform == PLAT_WMS_SYS9_11) {
+    startAddr = 0xE000; length = 0x2000;
+  } else if (currentPlatform == PLAT_GOTTLIEB_SYS80) {
+    startAddr = 0x2000; length = 0x1000;
+  } else if (isZaccariaPlatform()) {
+    startAddr = 0x0000; length = 0x2000;
+  }
 }
 
 // ======================================================================================
@@ -323,6 +356,8 @@ void runSelectPlatform() {
     } else if (b == BTN_DOWN || b == BTN_LEFT) {
       currentPlatform = (Platform)((currentPlatform - 1 + PLAT_COUNT) % PLAT_COUNT);
     } else if (b == BTN_SELECT) {
+      // Keep RESET asserted during platform switch on Zaccaria for safety
+      setTargetReset(true);
       lcdPrintLine(0, "MPU Configured!");
       delay(600);
       return;
@@ -339,13 +374,14 @@ void runBusShortTest() {
   delay(10);
 
   // Pull-ups ON -> check lines shorted to GND
+  DDRA = 0x00; DDRC = 0x00; DDRL = 0x00;
   PORTA = 0xFF;
   PORTC = 0xFF;
   PORTL = 0xFF;
   delay(5);
-  uint8_t stuckLowA_lo = ~PINA;
-  uint8_t stuckLowA_hi = ~PINC;
-  uint8_t stuckLowD    = ~PINL;
+  uint8_t stuckLowA_lo = (uint8_t)~PINA;
+  uint8_t stuckLowA_hi = (uint8_t)~PINC;
+  uint8_t stuckLowD    = (uint8_t)~PINL;
 
   // Pull-ups OFF -> check lines shorted to +5V
   PORTA = 0x00;
@@ -358,19 +394,22 @@ void runBusShortTest() {
 
   // Walking-0 cross-short detection on Data Bus
   uint8_t crossShortD = 0;
-  for (int i = 0; i < 8; i++) {
-    DDRL  = 0x00;
-    PORTL = 0xFF;               // All inputs with pull-ups enabled
-    DDRL  = (1 << i);           // Single pin as output
-    PORTL = (uint8_t)~(1 << i); // Drive pin i LOW, keep pull-ups HIGH on other pins
+  for (uint8_t i = 0; i < 8; i++) {
+    uint8_t mask = (uint8_t)(1U << i);
+    uint8_t expected = (uint8_t)~mask;
+    DDRL = 0x00;
+    PORTL = 0xFF;       // pull-ups on other lines
+    DDRL = mask;
+    PORTL = expected;   // drive bit i LOW, others pulled HIGH
     delayMicroseconds(50);
     uint8_t readBack = PINL;
-    uint8_t expected = (uint8_t)~(1 << i);
     if (readBack != expected) {
-      crossShortD |= (readBack ^ expected);
+      crossShortD |= (uint8_t)(readBack ^ expected);
     }
   }
-  DDRL = 0x00; PORTL = 0x00;
+
+  DDRL = 0x00;
+  PORTL = 0x00;
 
   char line1[17], line2[17];
   if (stuckLowD || stuckHighD || crossShortD) {
@@ -383,6 +422,7 @@ void runBusShortTest() {
     snprintf(line1, sizeof(line1), "BUS CHECK: PASS");
     snprintf(line2, sizeof(line2), "No Shorts Found");
   }
+
   lcdPrintLine(0, line1);
   lcdPrintLine(1, line2);
   waitButtonPress();
@@ -395,6 +435,7 @@ void runClockTest() {
   lcdPrintLine(0, "Measuring Clock");
   lcdPrintLine(1, "Please wait...");
 
+  setTargetReset(false);
   if (currentPlatform == PLAT_STERN_MPU200 || currentPlatform == PLAT_WMS_SYS9_11) {
     startAuxClock1MHz();
   }
@@ -407,18 +448,23 @@ void runClockTest() {
   delay(500);
   detachInterrupt(digitalPinToInterrupt(PIN_CLK_IN));
 
-  stopAuxClock();
+  noInterrupts();
+  unsigned long pulses = clockPulses;
+  interrupts();
 
-  unsigned long freqHz = clockPulses * 2;
-  char line1[17], line2[17], khzBuf[10];
+  unsigned long freqHz = pulses * 2UL;
+  float freqKHz = freqHz / 1000.0f;
+
+  char line1[17], line2[17];
   snprintf(line1, sizeof(line1), "CLK: %lu Hz", freqHz);
-
-  if (freqHz < 10000) {
+  if (freqHz < 10000UL) {
     snprintf(line2, sizeof(line2), "FAIL: NO CLOCK!");
   } else {
-    dtostrf(freqHz / 1000.0, 5, 1, khzBuf);
-    snprintf(line2, sizeof(line2), "%s kHz OK", khzBuf);
+    char numBuf[10];
+    dtostrf(freqKHz, 6, 1, numBuf);
+    snprintf(line2, sizeof(line2), "%s kHz OK", numBuf);
   }
+
   lcdPrintLine(0, line1);
   lcdPrintLine(1, line2);
   waitButtonPress();
@@ -429,6 +475,7 @@ void runClockTest() {
 // ======================================================================================
 void runRamTest() {
   initTargetPeripherals();
+
   uint16_t startAddr = 0x0000;
   uint16_t endAddr   = 0x007F;
   uint8_t  dataMask  = 0xFF;
@@ -441,32 +488,31 @@ void runRamTest() {
     startAddr = 0x0000; endAddr = 0x07FF; dataMask = 0xFF;
   } else if (currentPlatform == PLAT_GOTTLIEB_SYS80) {
     startAddr = 0x0000; endAddr = 0x00FF; dataMask = 0x0F; // 5101 4-bit CMOS
-  } else if (currentPlatform == PLAT_ZACCARIA_GEN1 || currentPlatform == PLAT_ZACCARIA_GEN2) {
+  } else if (isZaccariaPlatform()) {
     startAddr = 0x1800; endAddr = 0x1BFF; dataMask = 0xFF;
   }
 
   lcdPrintLine(0, "Testing RAM...");
-  uint8_t patterns[3] = { 0x55, 0xAA, 0x00 };
+  const uint8_t patterns[3] = { 0x55, 0xAA, 0x00 };
   uint16_t errorCount = 0;
   uint16_t firstFailAddr = 0;
   uint8_t  firstFailBits = 0;
 
-  for (int p = 0; p < 3; p++) {
-    uint8_t pat = patterns[p] & dataMask;
-    for (uint16_t addr = startAddr; addr <= endAddr; addr++) {
-      uint8_t backup = busRead(addr);
-      busWrite(addr, pat);
-      uint8_t readVal = busRead(addr) & dataMask;
-      busWrite(addr, backup);
-
+  for (uint32_t addr = startAddr; addr <= endAddr; addr++) {
+    uint8_t backup = busRead((uint16_t)addr);
+    for (int p = 0; p < 3; p++) {
+      uint8_t pat = (uint8_t)(patterns[p] & dataMask);
+      busWrite((uint16_t)addr, pat);
+      uint8_t readVal = (uint8_t)(busRead((uint16_t)addr) & dataMask);
       if (readVal != pat) {
         if (errorCount == 0) {
-          firstFailAddr = addr;
-          firstFailBits = (readVal ^ pat);
+          firstFailAddr = (uint16_t)addr;
+          firstFailBits = (uint8_t)(readVal ^ pat);
         }
         errorCount++;
       }
     }
+    busWrite((uint16_t)addr, backup);
   }
 
   char line1[17], line2[17];
@@ -477,6 +523,7 @@ void runRamTest() {
     snprintf(line1, sizeof(line1), "RAM FAIL @%04X", firstFailAddr);
     snprintf(line2, sizeof(line2), "BadBits:%02X E:%u", firstFailBits, errorCount);
   }
+
   lcdPrintLine(0, line1);
   lcdPrintLine(1, line2);
   waitButtonPress();
@@ -489,8 +536,8 @@ void runLampTest() {
   initTargetPeripherals();
   lcdPrintLine(0, "Lamp Matrix Test");
   lcdPrintLine(1, "LEFT=Exit");
-  uint8_t step = 0;
 
+  uint8_t step = 0;
   while (readButton() != BTN_LEFT) {
     char buf[17];
     snprintf(buf, sizeof(buf), "Pulsing Lamp #%02d", step);
@@ -499,40 +546,42 @@ void runLampTest() {
     switch (currentPlatform) {
       case PLAT_BALLY_MPU35:
       case PLAT_STERN_MPU200:
-        busWrite(0x0090, (step & 0x0F));
-        busWrite(0x0090, (step & 0x0F) | 0xF0);
+        busWrite(0x0090, (uint8_t)(step & 0x0F));
+        busWrite(0x0090, (uint8_t)((step & 0x0F) | 0xF0));
         delay(60);
         busWrite(0x0090, 0x00);
         break;
 
       case PLAT_WMS_SYS3_7:
       case PLAT_WMS_SYS9_11:
-        busWrite(0x2400, (1 << (step % 8)));
-        busWrite(0x2402, (1 << (step / 8)));
+        busWrite(0x2400, (uint8_t)(1U << (step % 8)));
+        busWrite(0x2402, (uint8_t)(1U << (step / 8)));
         delay(60);
         busWrite(0x2400, 0x00);
         busWrite(0x2402, 0x00);
         break;
 
       case PLAT_GOTTLIEB_SYS80:
-        busWrite(0x0100, (step & 0x0F));
-        busWrite(0x0102, (1 << ((step >> 4) & 0x07)));
+        busWrite(0x0100, (uint8_t)(step & 0x0F));
+        busWrite(0x0102, (uint8_t)(1U << ((step >> 4) & 0x07)));
         delay(60);
         busWrite(0x0102, 0x00);
         break;
 
       case PLAT_ZACCARIA_GEN1:
       case PLAT_ZACCARIA_GEN2: {
-        uint8_t port = (step / 8) & 0x07;
-        uint8_t pin  = step % 8;
-        zaccariaWriteIO(true, port, pin | 0x08); // D3=1 (ON)
+        uint8_t port = (uint8_t)((step / 8) & 0x07);
+        uint8_t pin  = (uint8_t)(step % 8);
+        zaccariaWriteIO(true, port, (uint8_t)(pin | 0x08)); // D3=1 (ON)
         delay(60);
-        zaccariaWriteIO(true, port, pin);        // D3=0 (OFF)
+        zaccariaWriteIO(true, port, pin);                  // D3=0 (OFF)
         break;
       }
-      default: break;
+
+      default:
+        break;
     }
-    step = (step + 1) % 64;
+    step = (uint8_t)((step + 1) % 64);
   }
   delay(200);
 }
@@ -561,36 +610,38 @@ void runSolenoidTest() {
       switch (currentPlatform) {
         case PLAT_BALLY_MPU35:
         case PLAT_STERN_MPU200:
-          busWrite(0x0092, (coil & 0x0F));
+          busWrite(0x0092, (uint8_t)(coil & 0x0F));
           delay(40);
           busWrite(0x0092, 0x0F);
           break;
 
         case PLAT_WMS_SYS3_7:
         case PLAT_WMS_SYS9_11:
-          if (coil < 8) busWrite(0x2200, (1 << coil));
-          else          busWrite(0x2202, (1 << (coil - 8)));
+          if (coil < 8) busWrite(0x2200, (uint8_t)(1U << coil));
+          else busWrite(0x2202, (uint8_t)(1U << (coil - 8)));
           delay(40);
           busWrite(0x2200, 0x00);
           busWrite(0x2202, 0x00);
           break;
 
         case PLAT_GOTTLIEB_SYS80:
-          busWrite(0x0102, (1 << (coil % 8)));
+          busWrite(0x0102, (uint8_t)(1U << (coil % 8)));
           delay(40);
           busWrite(0x0102, 0x00);
           break;
 
         case PLAT_ZACCARIA_GEN1:
         case PLAT_ZACCARIA_GEN2: {
-          uint8_t port = 0x08 + (coil / 8);
-          uint8_t pin  = coil % 8;
-          zaccariaWriteIO(true, port, pin | 0x08);
+          uint8_t port = (uint8_t)(0x08 + (coil / 8));
+          uint8_t pin  = (uint8_t)(coil % 8);
+          zaccariaWriteIO(true, port, (uint8_t)(pin | 0x08));
           delay(40);
           zaccariaWriteIO(true, port, pin);
           break;
         }
-        default: break;
+
+        default:
+          break;
       }
     }
   }
@@ -603,8 +654,8 @@ void runDisplayTest() {
   initTargetPeripherals();
   lcdPrintLine(0, "Display Test 0-9");
   lcdPrintLine(1, "LEFT=Exit");
-  uint8_t digit = 0;
 
+  uint8_t digit = 0;
   while (readButton() != BTN_LEFT) {
     char buf[17];
     snprintf(buf, sizeof(buf), "Sending Digit: %d", digit);
@@ -613,7 +664,7 @@ void runDisplayTest() {
     switch (currentPlatform) {
       case PLAT_BALLY_MPU35:
       case PLAT_STERN_MPU200:
-        busWrite(0x0090, (digit & 0x0F));
+        busWrite(0x0090, (uint8_t)(digit & 0x0F));
         busWrite(0x0088, 0xFF);
         delay(150);
         busWrite(0x0088, 0x00);
@@ -621,13 +672,13 @@ void runDisplayTest() {
 
       case PLAT_WMS_SYS3_7:
       case PLAT_WMS_SYS9_11:
-        busWrite(0x2800, (digit | (digit << 4)));
-        busWrite(0x2C00, (digit | (digit << 4)));
+        busWrite(0x2800, (uint8_t)(digit | (digit << 4)));
+        busWrite(0x2C00, (uint8_t)(digit | (digit << 4)));
         delay(150);
         break;
 
       case PLAT_GOTTLIEB_SYS80:
-        busWrite(0x0180, (digit | (digit << 4)));
+        busWrite(0x0180, (uint8_t)(digit | (digit << 4)));
         busWrite(0x0182, 0xFF);
         delay(150);
         break;
@@ -639,9 +690,10 @@ void runDisplayTest() {
         delay(150);
         break;
 
-      default: break;
+      default:
+        break;
     }
-    digit = (digit + 1) % 10;
+    digit = (uint8_t)((digit + 1) % 10);
   }
   delay(200);
 }
@@ -658,32 +710,33 @@ void runSwitchMatrixTest() {
     switch (currentPlatform) {
       case PLAT_BALLY_MPU35:
       case PLAT_STERN_MPU200:
-        busWrite(0x0088, (1 << strobeCol));
+        busWrite(0x0088, (uint8_t)(1U << strobeCol));
         delayMicroseconds(50);
         retVal = busRead(0x008A);
         break;
 
       case PLAT_WMS_SYS3_7:
       case PLAT_WMS_SYS9_11:
-        busWrite(0x3002, (1 << strobeCol));
+        busWrite(0x3002, (uint8_t)(1U << strobeCol));
         delayMicroseconds(50);
         retVal = busRead(0x3000);
         break;
 
       case PLAT_GOTTLIEB_SYS80:
-        busWrite(0x0080, (1 << strobeCol));
+        busWrite(0x0080, (uint8_t)(1U << strobeCol));
         delayMicroseconds(50);
         retVal = busRead(0x0082);
         break;
 
       case PLAT_ZACCARIA_GEN1:
       case PLAT_ZACCARIA_GEN2:
-        zaccariaWriteIO(false, 0x00, (1 << strobeCol));
+        zaccariaWriteIO(false, 0x00, (uint8_t)(1U << strobeCol));
         delayMicroseconds(50);
         retVal = zaccariaReadIO(true, (currentPlatform == PLAT_ZACCARIA_GEN1) ? 0x0C : 0x0E);
         break;
 
-      default: break;
+      default:
+        break;
     }
 
     char line1[17], line2[17];
@@ -695,7 +748,7 @@ void runSwitchMatrixTest() {
     Button b = readButton();
     if (b == BTN_LEFT) { delay(200); return; }
     if (b == BTN_SELECT || b == BTN_RIGHT) {
-      strobeCol = (strobeCol + 1) % 8;
+      strobeCol = (uint8_t)((strobeCol + 1) % 8);
       delay(200);
     }
     delay(80);
@@ -708,7 +761,7 @@ void runSwitchMatrixTest() {
 uint32_t updateCRC32(uint32_t crc, uint8_t data) {
   crc ^= data;
   for (uint8_t i = 0; i < 8; i++) {
-    if (crc & 1) crc = (crc >> 1) ^ 0xEDB88320UL;
+    if (crc & 1UL) crc = (crc >> 1) ^ 0xEDB88320UL;
     else crc >>= 1;
   }
   return crc;
@@ -717,19 +770,13 @@ uint32_t updateCRC32(uint32_t crc, uint8_t data) {
 void runEpromCRC() {
   busTakeControl();
   uint16_t startAddr = 0x5000;
-  uint16_t length    = 0x1000;
-
-  if (currentPlatform == PLAT_WMS_SYS3_7)     { startAddr = 0x6000; length = 0x1000; }
-  if (currentPlatform == PLAT_WMS_SYS9_11)    { startAddr = 0xE000; length = 0x2000; }
-  if (currentPlatform == PLAT_GOTTLIEB_SYS80) { startAddr = 0x2000; length = 0x1000; }
-  if (currentPlatform == PLAT_ZACCARIA_GEN1 || currentPlatform == PLAT_ZACCARIA_GEN2) {
-    startAddr = 0x0000; length = 0x2000;
-  }
+  uint16_t length = 0x1000;
+  getEpromRange(startAddr, length);
 
   lcdPrintLine(0, "Reading EPROM...");
   uint32_t crc = 0xFFFFFFFFUL;
   for (uint32_t i = 0; i < length; i++) {
-    uint8_t b = busRead(startAddr + i);
+    uint8_t b = busRead((uint16_t)(startAddr + i));
     crc = updateCRC32(crc, b);
   }
   crc ^= 0xFFFFFFFFUL;
@@ -738,7 +785,8 @@ void runEpromCRC() {
   for (int idx = 0; idx < ROM_DB_SIZE; idx++) {
     uint32_t dbCrc = pgm_read_dword(&romDatabase[idx].crc32);
     if (dbCrc == crc) {
-      strncpy_P(matchedName, romDatabase[idx].gameName, 16);
+      const char* namePtr = (const char*)pgm_read_ptr(&romDatabase[idx].gameName);
+      strncpy_P(matchedName, namePtr, 16);
       matchedName[16] = '\0';
       break;
     }
@@ -764,16 +812,9 @@ void runEpromDumpSD() {
 
   busTakeControl();
   uint16_t startAddr = 0x5000;
-  uint16_t length    = 0x1000;
+  uint16_t length = 0x1000;
+  getEpromRange(startAddr, length);
 
-  if (currentPlatform == PLAT_WMS_SYS3_7)     { startAddr = 0x6000; length = 0x1000; }
-  if (currentPlatform == PLAT_WMS_SYS9_11)    { startAddr = 0xE000; length = 0x2000; }
-  if (currentPlatform == PLAT_GOTTLIEB_SYS80) { startAddr = 0x2000; length = 0x1000; }
-  if (currentPlatform == PLAT_ZACCARIA_GEN1 || currentPlatform == PLAT_ZACCARIA_GEN2) {
-    startAddr = 0x0000; length = 0x2000;
-  }
-
-  // Delete existing file to prevent appending to old dump
   if (SD.exists("EPROMDMP.BIN")) {
     SD.remove("EPROMDMP.BIN");
   }
@@ -787,7 +828,7 @@ void runEpromDumpSD() {
 
   lcdPrintLine(0, "Dumping ROM...");
   for (uint32_t i = 0; i < length; i++) {
-    uint8_t data = busRead(startAddr + i);
+    uint8_t data = busRead((uint16_t)(startAddr + i));
     romFile.write(data);
     if ((i % 512) == 0) {
       char prog[17];
@@ -818,8 +859,8 @@ void setup() {
 void loop() {
   lcdPrintLine(0, menuNames[currentMenu]);
   lcdPrintLine(1, platformNames[currentPlatform]);
-  Button b = waitButtonPress();
 
+  Button b = waitButtonPress();
   if (b == BTN_DOWN || b == BTN_RIGHT) {
     currentMenu = (currentMenu + 1) % MENU_COUNT;
   } else if (b == BTN_UP || b == BTN_LEFT) {
@@ -836,6 +877,7 @@ void loop() {
       case MENU_SWITCH_TEST:    runSwitchMatrixTest(); break;
       case MENU_EPROM_CRC:      runEpromCRC();         break;
       case MENU_EPROM_DUMP_SD:  runEpromDumpSD();      break;
+      default: break;
     }
     busInitSafe();
   }
